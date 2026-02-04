@@ -112,8 +112,9 @@ def launch_ui(default_path: str = "DATA/median_trade_data_800.csv"):
     load_ax = plt.axes((0.74, 0.9, 0.1, 0.035))
     load_btn = Button(load_ax, "Load")
 
+    # ell represents the fraction allocated to the market portfolio (can exceed 1 for leverage)
     margin_ax = plt.axes((0.62, 0.85, 0.22, 0.035))
-    margin_box = TextBox(margin_ax, "Leveraged Market (%)", initial="0.0")
+    margin_box = TextBox(margin_ax, "Leverage (%)", initial="100.0")
 
     def normalize_weights(vals: np.ndarray) -> np.ndarray:
         total = float(np.sum(vals))
@@ -177,6 +178,7 @@ def launch_ui(default_path: str = "DATA/median_trade_data_800.csv"):
         tan_std = 0.0
         tan_ret = rf
         tan_norm = 0.0
+        tan_var = 0.0
         cml_slope = 0.0
         if len(env_ret_plot) > 0:
             env_std_ann_plot = np.sqrt(env_var_ann_plot)
@@ -195,14 +197,14 @@ def launch_ui(default_path: str = "DATA/median_trade_data_800.csv"):
         mp_text.set_text(f"Market Portfolio\nE(r)={tan_ret*100:.2f}%\nRisk={tan_norm:.3f}")
 
         # leveraged market portfolio
+        # leverage parameter ell is the weight on the market portfolio
         try:
-            lev_pct = float(margin_box.text) / 100.0
+            ell = float(margin_box.text) / 100.0
         except ValueError:
-            lev_pct = 0.0
-        leverage = 1.0 + lev_pct
-        lev_std = leverage * tan_std
-        lev_ret = rf + leverage * (tan_ret - rf)
-        lev_norm = (lev_std ** 2) / SP500_ANNUAL_VAR
+            ell = 1.0
+        lev_std = abs(ell) * tan_std
+        lev_ret = rf + ell * (tan_ret - rf)
+        lev_norm = (ell ** 2 * tan_var) / SP500_ANNUAL_VAR if tan_var > 0 else 0.0
         lever_pt.set_offsets(np.column_stack(([lev_norm], [lev_ret * 100.0])))
         lev_text.set_position((lev_norm, lev_ret * 100.0))
         lev_text.set_text(f"Leveraged\nE(r)={lev_ret*100:.2f}%\nRisk={lev_norm:.3f}")
@@ -218,6 +220,9 @@ def launch_ui(default_path: str = "DATA/median_trade_data_800.csv"):
             # ensure CML tangency stays inside visible range
             extra = tan_norm - cluster_max
             x_max = tan_norm + max(0.25 * cluster_span, extra)
+        if lev_norm > x_max:
+            extra = lev_norm - cluster_max
+            x_max = lev_norm + max(0.25 * cluster_span, extra)
         cml_x = np.array([0.0, x_max], dtype=float)
         cml_y = (rf + cml_slope * cml_x) * 100.0
         cml_line.set_data(cml_x, cml_y)
