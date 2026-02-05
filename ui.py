@@ -222,7 +222,7 @@ def launch_ui(default_path: str = "DATA/median_trade_data_800.csv"):
         cluster_min = float(np.nanmin(pf_norm))
         cluster_max = float(np.nanmax(pf_norm))
         cluster_span = max(cluster_max - cluster_min, 1e-6)
-        x_min = max(0.0, cluster_min - 0.5 * cluster_span)
+        x_min = 0.0  # keep y-axis visible at risk-free intercept
         x_max = cluster_max + 0.5 * cluster_span
         if tan_norm > x_max:
             # ensure CML tangency stays inside visible range
