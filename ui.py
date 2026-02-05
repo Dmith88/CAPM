@@ -47,13 +47,14 @@ def launch_ui(default_path: str = "DATA/median_trade_data_800.csv"):
     TRADING_DAYS = 252
     SP500_DAILY_VAR = 1e-4  # rough daily variance proxy for S&P 500
     SP500_ANNUAL_VAR = SP500_DAILY_VAR * TRADING_DAYS
+    SP500_ANNUAL_STD = np.sqrt(SP500_ANNUAL_VAR)
 
     # figure setup
     fig, ax = plt.subplots(figsize=(9, 7))
     plt.subplots_adjust(left=0.25, bottom=0.42, top=0.92)
 
     ax.scatter(
-        pf["variance"] * TRADING_DAYS / SP500_ANNUAL_VAR,
+        np.sqrt(pf["variance"] * TRADING_DAYS) / SP500_ANNUAL_STD,
         pf["return"] * TRADING_DAYS * 100,
         s=5,
         alpha=0.4,
@@ -69,7 +70,7 @@ def launch_ui(default_path: str = "DATA/median_trade_data_800.csv"):
     rf_text = ax.text(0, 0, "", color="green", fontsize=8, ha="left", va="bottom")
     mp_text = ax.text(0, 0, "", color="green", fontsize=9, weight="bold", ha="left", va="bottom")
     lev_text = ax.text(0, 0, "", color="green", fontsize=9, style="italic", ha="left", va="bottom")
-    ax.set_xlabel("Risk (Variance / S&P500 proxy)")
+    ax.set_xlabel("Risk (Std Dev / S&P500 proxy)")
     ax.set_ylabel("Expected Return (%)")
     ax.legend(loc="lower right")
 
@@ -114,7 +115,8 @@ def launch_ui(default_path: str = "DATA/median_trade_data_800.csv"):
 
     # ell represents the fraction allocated to the market portfolio (can exceed 1 for leverage)
     margin_ax = plt.axes((0.62, 0.85, 0.22, 0.035))
-    margin_box = TextBox(margin_ax, "Leverage (%)", initial="100.0")
+    # Leverage is percent borrowed relative to own capital (0% = market, 100% = 2x market, borrow at rf)
+    margin_box = TextBox(margin_ax, "Leverage (%)", initial="0.0")
 
     def normalize_weights(vals: np.ndarray) -> np.ndarray:
         total = float(np.sum(vals))
@@ -136,7 +138,7 @@ def launch_ui(default_path: str = "DATA/median_trade_data_800.csv"):
         update_radar(weights)
         pr, pv, ps = portfolio_stats(weights, exp_ret, cov)
         sel_pt.set_data(
-            np.array([pv * TRADING_DAYS / SP500_ANNUAL_VAR]),
+            np.array([np.sqrt(pv * TRADING_DAYS) / SP500_ANNUAL_STD]),
             np.array([pr * TRADING_DAYS * 100.0]),
         )
 
@@ -154,7 +156,8 @@ def launch_ui(default_path: str = "DATA/median_trade_data_800.csv"):
         env_y = np.asarray(env_y, dtype=float)
         env_var_ann = env_x * TRADING_DAYS
         env_ret_ann = env_y * TRADING_DAYS
-        env_norm = env_var_ann / SP500_ANNUAL_VAR
+        env_std_ann = np.sqrt(env_var_ann)
+        env_norm = env_std_ann / SP500_ANNUAL_STD
         if len(env_x) >= 5:
             coeffs = np.polyfit(env_norm, env_ret_ann, deg=2)
             poly = np.poly1d(coeffs)
@@ -163,12 +166,12 @@ def launch_ui(default_path: str = "DATA/median_trade_data_800.csv"):
             ef_line.set_data(grid_x, grid_y * 100.0)
             env_norm_plot = grid_x
             env_ret_plot = grid_y
-            env_var_ann_plot = grid_x * SP500_ANNUAL_VAR
+            env_std_ann_plot = grid_x * SP500_ANNUAL_STD
         else:
             ef_line.set_data(env_norm, env_ret_ann * 100.0)
             env_norm_plot = env_norm
             env_ret_plot = env_ret_ann
-            env_var_ann_plot = env_var_ann
+            env_std_ann_plot = env_std_ann
 
         try:
             rf = float(rf_box.text) / 100.0
@@ -181,13 +184,12 @@ def launch_ui(default_path: str = "DATA/median_trade_data_800.csv"):
         tan_var = 0.0
         cml_slope = 0.0
         if len(env_ret_plot) > 0:
-            env_std_ann_plot = np.sqrt(env_var_ann_plot)
             sharpe_env = (env_ret_plot - rf) / env_std_ann_plot
             tan_idx = int(np.argmax(sharpe_env))
-            tan_var = float(env_var_ann_plot[tan_idx])
+            tan_std = float(env_std_ann_plot[tan_idx])
+            tan_var = tan_std ** 2
             tan_ret = float(env_ret_plot[tan_idx])
-            tan_norm = tan_var / SP500_ANNUAL_VAR
-            tan_std = np.sqrt(tan_var)
+            tan_norm = tan_std / SP500_ANNUAL_STD
             cml_slope = (tan_ret - rf) / tan_norm if tan_norm > 0 else 0.0
         cml_intercept.set_data(np.array([0.0]), np.array([rf * 100.0]))
         rf_text.set_position((0.0, rf * 100.0))
@@ -196,21 +198,27 @@ def launch_ui(default_path: str = "DATA/median_trade_data_800.csv"):
         mp_text.set_position((tan_norm, tan_ret * 100.0))
         mp_text.set_text(f"Market Portfolio\nE(r)={tan_ret*100:.2f}%\nRisk={tan_norm:.3f}")
 
-        # leveraged market portfolio
-        # leverage parameter ell is the weight on the market portfolio
+        # leveraged market portfolio stays on the CML by construction
+        # leverage_pct is % borrowed relative to equity; L=0 -> market portfolio, L=100 -> 2x market financed at rf
         try:
-            ell = float(margin_box.text) / 100.0
+            leverage_pct = float(margin_box.text)
         except ValueError:
-            ell = 1.0
-        lev_std = abs(ell) * tan_std
-        lev_ret = rf + ell * (tan_ret - rf)
-        lev_norm = (ell ** 2 * tan_var) / SP500_ANNUAL_VAR if tan_var > 0 else 0.0
+            leverage_pct = 0.0
+        L = leverage_pct / 100.0
+        market_weight = 1.0 + L  # capital deployed into market
+        # variance and return scale with exposure; borrowing is at rf so only mean shifts
+        lev_var = (market_weight ** 2) * tan_var
+        lev_std = abs(market_weight) * tan_std
+        lev_ret = rf + market_weight * (tan_ret - rf)
+        lev_norm = lev_std / SP500_ANNUAL_STD if tan_std > 0 else 0.0
         lever_pt.set_offsets(np.column_stack(([lev_norm], [lev_ret * 100.0])))
         lev_text.set_position((lev_norm, lev_ret * 100.0))
-        lev_text.set_text(f"Leveraged\nE(r)={lev_ret*100:.2f}%\nRisk={lev_norm:.3f}")
+        lev_text.set_text(
+            f"Leverage {leverage_pct:.0f}%\nE(r)={lev_ret*100:.2f}%\nRisk={lev_norm:.3f}"
+        )
 
         # scale plot: keep portfolio cluster in middle 50% and reserve rightmost 25% for CML extrapolation
-        pf_norm = pf["variance"] * TRADING_DAYS / SP500_ANNUAL_VAR
+        pf_norm = np.sqrt(pf["variance"] * TRADING_DAYS) / SP500_ANNUAL_STD
         cluster_min = float(np.nanmin(pf_norm))
         cluster_max = float(np.nanmax(pf_norm))
         cluster_span = max(cluster_max - cluster_min, 1e-6)
